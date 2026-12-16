@@ -41,8 +41,8 @@ HORN_RISE = 16.0      # straight part after the bend, up to the tip
 HORN_Y = 4.0          # horns sit slightly behind centre
 
 BUTTON_AZ = 62.0      # degrees from the face toward each side
-BUTTON_Z = 16.0
-BUTTON_R = 10.0
+BUTTON_Z = 11.5
+BUTTON_R = 9.0
 
 OUT = os.path.join(os.path.dirname(__file__), "..", "..", "models", "helmet")
 
@@ -72,10 +72,15 @@ def chevron_z(x):
     return CHEV_TOP - abs(x) * CHEV_SLOPE
 
 
-CHEV_TOP = 44.5
 CHEV_SLOPE = 0.27
+EYE_X = 11.0        # eye centre offset from the middle (~3.5 cm after scaling, fits a normal eye spacing)
+EYE_R = 6.5         # eye half-disc radius
+EYE_TOP_FINAL = 112.5  # top of the eye holes, mm above the bottom edge (11.25 cm)
+# place the whole face so the top of the eye holes lands at EYE_TOP_FINAL
+CHEV_TOP = EYE_TOP_FINAL / S - EYE_R - 0.6 + EYE_X * CHEV_SLOPE
 visor_outline = [
-    (-31, 47), (-16, 51.5), (0, 49.8), (16, 51.5), (31, 47),
+    (-31, CHEV_TOP + 2.5), (-13, CHEV_TOP + 7), (0, CHEV_TOP + 5.3),
+    (13, CHEV_TOP + 7), (31, CHEV_TOP + 2.5),
     (27, chevron_z(27) - 1), (0, chevron_z(0) - 1), (-27, chevron_z(27) - 1),
 ]
 visor_zone = front_prism(visor_outline).intersect(annulus(R - VISOR_DEPTH, R + 1))
@@ -83,8 +88,8 @@ body = body.cut(visor_zone)
 
 eye_shapes = None
 for sx in (-1, 1):
-    cx = sx * 15.5
-    eye_r = 6.5
+    cx = sx * EYE_X
+    eye_r = EYE_R
     base_z = chevron_z(cx) + 0.6  # sits on the chevron slope
     # half-disc: flat side down, tilted to follow the chevron
     tilt = -sx * math.degrees(math.atan(CHEV_SLOPE))
