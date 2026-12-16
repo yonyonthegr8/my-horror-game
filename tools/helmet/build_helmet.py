@@ -5,8 +5,9 @@ Outputs go to models/helmet/:
   helmet.step              - multi-body colored assembly (open in Fusion 360, then save as .f3d)
   helmet_all.stl           - everything merged as one body (single-color print)
   helmet_silver.stl        - body, grille, side buttons
-  helmet_black.stl         - horns + eye-visor insert
-  helmet_red.stl           - eyes
+  helmet_black.stl         - horns + visor
+Wearable size: body 22 cm wide x 26 cm tall, hollow with an open bottom, eye holes cut through.
+The shape is designed at a small reference size (R = 35) and scaled up uniformly at the end.
 Units: millimetres. Z is up, the face points toward -Y.
 """
 import math
@@ -14,20 +15,25 @@ import os
 
 import cadquery as cq
 
-# ---------------- parameters ----------------
-R = 35.0          # helmet body radius
-H = 78.0          # helmet body height
+# ---------------- final real-world size ----------------
+FINAL_DIAMETER = 220.0   # 22 cm
+FINAL_HEIGHT = 260.0     # 26 cm (body, without horns)
+WALL = 4.5               # shell wall thickness after scaling
+
+# ---------------- reference-size parameters ----------------
+R = 35.0                          # helmet body radius at reference size
+S = FINAL_DIAMETER / (2 * R)      # uniform scale factor applied at the end
+H = FINAL_HEIGHT / S              # body height at reference size
 TOP_FILLET = 7.0  # rounded top edge
 
-VISOR_DEPTH = 2.0     # how deep the black visor is recessed
-EYE_PROUD = 0.6       # red eyes stand this far above the visor
+VISOR_DEPTH = 0.8     # how deep the black visor is recessed
 
 GRILLE_PROUD = 3.5    # grille ribs stand this far off the body
 GRILLE_HALF_ANGLE = 38.0
 GROOVE_COUNT = 9
 GROOVE_W = 2.4
 
-HORN_Z = 56.0         # height of the horn root axis
+HORN_Z = 59.0         # height of the horn root axis
 HORN_ROOT_R = 11.0
 HORN_ROOT_LEN = 20.0  # how far the root tube sticks out of the body
 HORN_BEND_R = 13.0
@@ -58,11 +64,19 @@ def annulus(r_in, r_out, z0=0, h=H):
 body = cq.Workplane("XY").circle(R).extrude(H).faces(">Z").edges().fillet(TOP_FILLET)
 
 # ---------------- visor (black) + eyes (red) ----------------
-# Shape seen from the front: wide band, top edge dips slightly toward the centre,
-# bottom edge is a chevron that rises to a point in the middle.
+# Shape seen from the front: wide band with pointed outer corners. Its bottom edge is the
+# grille's chevron, which peaks in the middle, so the black is thick at the eyes and thin
+# between them.
+def chevron_z(x):
+    """Top line of the grille/brow: highest at the centre, sloping down to the sides."""
+    return CHEV_TOP - abs(x) * CHEV_SLOPE
+
+
+CHEV_TOP = 44.5
+CHEV_SLOPE = 0.27
 visor_outline = [
-    (-30, 51), (-12, 49), (0, 48.5), (12, 49), (30, 51),
-    (30, 40), (0, 32.5), (-30, 40),
+    (-31, 47), (-16, 51.5), (0, 49.8), (16, 51.5), (31, 47),
+    (27, chevron_z(27) - 1), (0, chevron_z(0) - 1), (-27, chevron_z(27) - 1),
 ]
 visor_zone = front_prism(visor_outline).intersect(annulus(R - VISOR_DEPTH, R + 1))
 body = body.cut(visor_zone)
@@ -71,9 +85,9 @@ eye_shapes = None
 for sx in (-1, 1):
     cx = sx * 15.5
     eye_r = 6.5
-    base_z = 38.6  # sits on the chevron slope
+    base_z = chevron_z(cx) + 0.6  # sits on the chevron slope
     # half-disc: flat side down, tilted to follow the chevron
-    tilt = -sx * math.degrees(math.atan2(7.5, 30))
+    tilt = -sx * math.degrees(math.atan(CHEV_SLOPE))
     eye2d = (
         cq.Workplane("XZ", origin=(0, 0, 0))
         .center(cx, base_z)
@@ -83,12 +97,12 @@ for sx in (-1, 1):
     )
     eye_shapes = eye2d if eye_shapes is None else eye_shapes.union(eye2d)
 
-eyes = eye_shapes.intersect(annulus(R - VISOR_DEPTH, R + EYE_PROUD - 0.01))
 visor = visor_zone.intersect(annulus(R - VISOR_DEPTH, R)).cut(eye_shapes)
 
 # ---------------- grille (silver) ----------------
 # Raised plate under the visor, chevron-topped, with vertical radial grooves.
-grille_outline = [(-24, 2), (24, 2), (24, 36.5), (0, 30.2), (-24, 36.5)]
+grille_outline = [(-24, 0), (24, 0), (24, chevron_z(24) - 2.2), (0, chevron_z(0) - 2.2),
+                  (-24, chevron_z(24) - 2.2)]
 wedge = (
     cq.Workplane("XY")
     .moveTo(0, 0)
@@ -102,7 +116,8 @@ wedge = (
 grille = front_prism(grille_outline).intersect(annulus(R - 0.5, R + GRILLE_PROUD)).intersect(wedge)
 
 # chevron "brow" lip along the top of the grille
-brow_outline = [(-26, 37.5), (0, 31.0), (26, 37.5), (26, 40.0), (0, 33.6), (-26, 40.0)]
+brow_outline = [(-26, chevron_z(26) - 2.6), (0, chevron_z(0) - 2.6), (26, chevron_z(26) - 2.6),
+                (26, chevron_z(26)), (0, chevron_z(0)), (-26, chevron_z(26))]
 brow = front_prism(brow_outline).intersect(annulus(R - 0.5, R + 1.2))
 
 step = 2 * GRILLE_HALF_ANGLE / GROOVE_COUNT
@@ -179,22 +194,32 @@ buttons = button(BUTTON_AZ).union(button(-BUTTON_AZ))
 buttons = buttons.cut(cq.Workplane("XY").circle(R - 0.01).extrude(H))
 
 silver = body.union(grille).union(brow).union(buttons)
-silver = silver.cut(eyes)  # keep eyes as their own body
 black = horns.union(visor)
-red = eyes
+
+# ---------------- scale to real size, hollow out, cut eye holes ----------------
+silver = cq.Workplane("XY").add(silver.val().scale(S))
+black = cq.Workplane("XY").add(black.val().scale(S))
+eye_holes = cq.Workplane("XY").add(eye_shapes.val().scale(S))
+
+cavity = (
+    cq.Workplane("XY", origin=(0, 0, -1))
+    .circle(R * S - WALL).extrude(FINAL_HEIGHT - WALL + 1)
+    .faces(">Z").edges().fillet(TOP_FILLET * S - WALL)
+)
+silver = silver.cut(cavity).cut(eye_holes)
+black = black.cut(eye_holes)
 
 os.makedirs(OUT, exist_ok=True)
 
 assy = cq.Assembly(name="helmet")
 assy.add(silver, name="body_silver", color=cq.Color(0.72, 0.73, 0.75))
 assy.add(black, name="horns_visor_black", color=cq.Color(0.06, 0.06, 0.07))
-assy.add(red, name="eyes_red", color=cq.Color(0.9, 0.05, 0.2))
 assy.save(os.path.join(OUT, "helmet.step"))
 
-for name, part in (("silver", silver), ("black", black), ("red", red)):
+for name, part in (("silver", silver), ("black", black)):
     cq.exporters.export(part, os.path.join(OUT, f"helmet_{name}.stl"), tolerance=0.02, angularTolerance=0.1)
 
-merged = silver.union(black).union(red)
+merged = silver.union(black)
 cq.exporters.export(merged, os.path.join(OUT, "helmet_all.stl"), tolerance=0.02, angularTolerance=0.1)
 bb = merged.val().BoundingBox()
 print(f"size: {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm, valid={merged.val().isValid()}")
