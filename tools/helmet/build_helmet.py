@@ -6,6 +6,7 @@ Outputs go to models/helmet/:
   helmet_all.stl           - everything merged as one body (single-color print)
   helmet_silver.stl        - body, grille, side buttons
   helmet_black.stl         - horns + visor
+  print_parts/             - the helmet cut into pieces that fit a 256 x 256 x 256 mm printer
 Wearable size: body 22 cm wide x 26 cm tall, hollow with an open bottom, eye holes cut through.
 The shape is designed at a small reference size (R = 35) and scaled up uniformly at the end.
 Units: millimetres. Z is up, the face points toward -Y.
@@ -14,6 +15,14 @@ import math
 import os
 
 import cadquery as cq
+
+# ---------------- print split (for printers smaller than the whole helmet) ----------------
+CUT_Z = 135.0         # body is cut in two at this height (mm, final size)
+COLLAR_H = 8.0        # alignment collar on the bottom piece, height above and below the cut
+COLLAR_T = 3.0        # collar thickness
+FIT = 0.25            # sliding clearance for collar and pegs
+PEG_R = 6.0           # horn peg radius
+PEG_LEN = 4.0         # how far the horn peg goes into the body wall
 
 # ---------------- final real-world size ----------------
 FINAL_DIAMETER = 220.0   # 22 cm
@@ -228,3 +237,61 @@ merged = silver.union(black)
 cq.exporters.export(merged, os.path.join(OUT, "helmet_all.stl"), tolerance=0.02, angularTolerance=0.1)
 bb = merged.val().BoundingBox()
 print(f"size: {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm, valid={merged.val().isValid()}")
+
+
+# ================= split into printable pieces =================
+PARTS = os.path.join(OUT, "print_parts")
+os.makedirs(PARTS, exist_ok=True)
+R_OUT = R * S
+R_IN = R_OUT - WALL
+BIG = 1000.0
+
+horns_s = cq.Workplane("XY").add(horns.val().scale(S))
+visor_s = cq.Workplane("XY").add(visor.val().scale(S)).cut(eye_holes)
+
+
+def zbox(z0, z1):
+    return cq.Workplane("XY").box(BIG, BIG, z1 - z0, centered=(True, True, False)).translate((0, 0, z0))
+
+
+# horn pegs: a short peg on each horn root, a matching hole through the body wall
+pegs = holes = None
+for side in (1, -1):
+    peg = (cq.Workplane("YZ", origin=(side * (R_OUT - PEG_LEN) if side > 0 else -(R_OUT + 1), HORN_Y * S, HORN_Z * S))
+           .circle(PEG_R).extrude(PEG_LEN + 1))
+    hole = (cq.Workplane("YZ", origin=(R_IN - 1 if side > 0 else -(R_OUT + 1), HORN_Y * S, HORN_Z * S))
+            .circle(PEG_R + FIT).extrude(WALL + 2))
+    pegs = peg if pegs is None else pegs.union(peg)
+    holes = hole if holes is None else holes.union(hole)
+
+# body pieces: bottom (with an alignment collar sticking up) and top
+collar = (
+    cq.Workplane("XY", origin=(0, 0, CUT_Z - COLLAR_H)).circle(R_IN + 0.5).circle(R_IN - COLLAR_T).extrude(COLLAR_H)
+    .union(cq.Workplane("XY", origin=(0, 0, CUT_Z)).circle(R_IN - FIT).circle(R_IN - COLLAR_T).extrude(COLLAR_H))
+)
+bottom_silver = silver.intersect(zbox(-1, CUT_Z)).union(collar)
+bottom_black = visor_s.intersect(zbox(-1, CUT_Z))
+top_silver = silver.intersect(zbox(CUT_Z, BIG)).cut(holes)
+# print the top piece upside down: flat crown on the bed, no supports needed inside
+top_silver = top_silver.rotate((0, 0, 0), (1, 0, 0), 180)
+top_silver = top_silver.translate((0, 0, -top_silver.val().BoundingBox().zmin))
+
+horn_parts = {}
+for side, name in ((1, "right"), (-1, "left")):
+    sel = cq.Workplane("XY").box(BIG, BIG, BIG).translate((side * BIG / 2, 0, 0))
+    h = horns_s.intersect(sel).union(pegs.intersect(sel))
+    bbh = h.val().BoundingBox()
+    horn_parts[name] = h.translate((-(bbh.xmin + bbh.xmax) / 2, -(bbh.ymin + bbh.ymax) / 2, -bbh.zmin))
+
+pieces = {
+    "1_bottom_silver": bottom_silver,
+    "1_bottom_visor_black": bottom_black,
+    "1_bottom_single_color": bottom_silver.union(bottom_black),
+    "2_top_silver": top_silver,
+    "3_horn_right_black": horn_parts["right"],
+    "4_horn_left_black": horn_parts["left"],
+}
+for name, part in pieces.items():
+    cq.exporters.export(part, os.path.join(PARTS, f"{name}.stl"), tolerance=0.02, angularTolerance=0.1)
+    b = part.val().BoundingBox()
+    print(f"  {name}: {b.xlen:.0f} x {b.ylen:.0f} x {b.zlen:.0f} mm, valid={part.val().isValid()}")
