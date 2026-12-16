@@ -6,7 +6,8 @@ Outputs go to models/helmet/:
   helmet_all.stl           - everything merged as one body (single-color print)
   helmet_silver.stl        - body, grille, side buttons
   helmet_black.stl         - horns + visor
-  print_parts/             - the helmet cut into pieces that fit a 256 x 256 x 256 mm printer
+  print_parts_256mm/       - the helmet cut into 4 pieces that fit a 256 x 256 x 256 mm printer
+  print_parts_180mm/       - the helmet cut into 10 pieces that fit a 180 x 180 x 180 mm printer
 Wearable size: body 22 cm wide x 26 cm tall, hollow with an open bottom, eye holes cut through.
 The shape is designed at a small reference size (R = 35) and scaled up uniformly at the end.
 Units: millimetres. Z is up, the face points toward -Y.
@@ -23,6 +24,8 @@ COLLAR_T = 3.0        # collar thickness
 FIT = 0.25            # sliding clearance for collar and pegs
 PEG_R = 6.0           # horn peg radius
 PEG_LEN = 4.0         # how far the horn peg goes into the body wall
+DOWEL_R = 1.05        # small-printer split: holes for 1.75 mm filament used as alignment pins
+DOWEL_DEPTH = 8.0     # hole depth on each side of a seam (cut filament pins ~15 mm long)
 
 # ---------------- final real-world size ----------------
 FINAL_DIAMETER = 220.0   # 22 cm
@@ -240,7 +243,7 @@ print(f"size: {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm, valid={merged.va
 
 
 # ================= split into printable pieces =================
-PARTS = os.path.join(OUT, "print_parts")
+PARTS = os.path.join(OUT, "print_parts_256mm")
 os.makedirs(PARTS, exist_ok=True)
 R_OUT = R * S
 R_IN = R_OUT - WALL
@@ -272,6 +275,7 @@ collar = (
 bottom_silver = silver.intersect(zbox(-1, CUT_Z)).union(collar)
 bottom_black = visor_s.intersect(zbox(-1, CUT_Z))
 top_silver = silver.intersect(zbox(CUT_Z, BIG)).cut(holes)
+top_up = top_silver
 # print the top piece upside down: flat crown on the bed, no supports needed inside
 top_silver = top_silver.rotate((0, 0, 0), (1, 0, 0), 180)
 top_silver = top_silver.translate((0, 0, -top_silver.val().BoundingBox().zmin))
@@ -295,3 +299,56 @@ for name, part in pieces.items():
     cq.exporters.export(part, os.path.join(PARTS, f"{name}.stl"), tolerance=0.02, angularTolerance=0.1)
     b = part.val().BoundingBox()
     print(f"  {name}: {b.xlen:.0f} x {b.ylen:.0f} x {b.zlen:.0f} mm, valid={part.val().isValid()}")
+
+
+# ================= small-printer split: quarters, fits 180 x 180 x 180 mm =================
+SMALL = os.path.join(OUT, "print_parts_180mm")
+os.makedirs(SMALL, exist_ok=True)
+R_MID = R_OUT - WALL / 2
+
+
+def dowels(z_list):
+    """Pin holes across the four vertical seams (planes x=0 and y=0), in the middle of the wall."""
+    d = None
+    for z in z_list:
+        for sgn in (1, -1):
+            across_x0 = (cq.Workplane("YZ", origin=(-DOWEL_DEPTH, sgn * R_MID, z))
+                         .circle(DOWEL_R).extrude(2 * DOWEL_DEPTH))
+            across_y0 = (cq.Workplane("XZ", origin=(sgn * R_MID, DOWEL_DEPTH, z))
+                         .circle(DOWEL_R).extrude(2 * DOWEL_DEPTH))
+            for c in (across_x0, across_y0):
+                d = c if d is None else d.union(c)
+    return d
+
+
+def quadrant(qx, qy):
+    return (cq.Workplane("XY").box(BIG, BIG, BIG)
+            .translate((qx * BIG / 2, qy * BIG / 2, 0)))
+
+
+QUADS = {"front_left": (-1, -1), "front_right": (1, -1), "back_left": (-1, 1), "back_right": (1, 1)}
+bottom_holes = dowels([30.0, 70.0])
+top_holes = dowels([CUT_Z + 30.0, CUT_Z + 90.0])
+
+small = {}
+for qname, (qx, qy) in QUADS.items():
+    q = quadrant(qx, qy)
+    b_s = bottom_silver.intersect(q).cut(bottom_holes)
+    t_s = top_up.intersect(q).cut(top_holes)
+    t_s = t_s.rotate((0, 0, 0), (1, 0, 0), 180)  # crown down on the bed
+    t_s = t_s.translate((0, 0, -t_s.val().BoundingBox().zmin))
+    small[f"bottom_{qname}_silver"] = b_s
+    if qy < 0:  # front quarters carry the black visor
+        b_k = visor_s.intersect(zbox(-1, CUT_Z)).intersect(q)
+        small[f"bottom_{qname}_visor_black"] = b_k
+        small[f"bottom_{qname}_single_color"] = b_s.union(b_k)
+    small[f"top_{qname}_silver"] = t_s
+small["horn_right_black"] = horn_parts["right"]
+small["horn_left_black"] = horn_parts["left"]
+
+print("180 mm split:")
+for name, part in small.items():
+    cq.exporters.export(part, os.path.join(SMALL, f"{name}.stl"), tolerance=0.02, angularTolerance=0.1)
+    b = part.val().BoundingBox()
+    fits = max(b.xlen, b.ylen, b.zlen) <= 180
+    print(f"  {name}: {b.xlen:.0f} x {b.ylen:.0f} x {b.zlen:.0f} mm, fits180={fits}, valid={part.val().isValid()}")
