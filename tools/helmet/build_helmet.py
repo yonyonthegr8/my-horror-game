@@ -9,6 +9,8 @@ Outputs go to models/helmet/:
   print_parts_256mm/       - the helmet cut into 4 pieces that fit a 256 x 256 x 256 mm printer
   print_parts_180mm/       - the helmet cut into 10 pieces that fit a 180 x 180 x 180 mm printer
 Wearable size: body 22 cm wide x 26 cm tall, hollow with an open bottom, eye holes cut through.
+It is a face mask: only the front half of the helmet is kept, with strap slots at the back edges,
+and the grille juts forward (NOSE_ROOM) to leave space for the nose.
 The shape is designed at a small reference size (R = 35) and scaled up uniformly at the end.
 Units: millimetres. Z is up, the face points toward -Y.
 """
@@ -31,6 +33,10 @@ DOWEL_DEPTH = 8.0     # hole depth on each side of a seam (cut filament pins ~15
 FINAL_DIAMETER = 220.0   # 22 cm
 FINAL_HEIGHT = 260.0     # 26 cm (body, without horns)
 WALL = 4.5               # shell wall thickness after scaling
+NOSE_ROOM = 30.0         # the grille/muzzle juts this far forward to make room for the nose (mm)
+CUT_Y = 0.0              # everything behind this plane is removed (front-half mask)
+STRAP_Z = 100.0          # height of the strap slots near the back edges (mm)
+STRAP_SLOT = (6.0, 30.0) # strap slot width (front-back) and height (mm)
 
 # ---------------- reference-size parameters ----------------
 R = 35.0                          # helmet body radius at reference size
@@ -50,7 +56,7 @@ HORN_ROOT_R = 11.0
 HORN_ROOT_LEN = 20.0  # how far the root tube sticks out of the body
 HORN_BEND_R = 13.0
 HORN_RISE = 16.0      # straight part after the bend, up to the tip
-HORN_Y = 4.0          # horns sit slightly behind centre
+HORN_Y = -12.5        # horns sit in front of the back cut
 
 BUTTON_AZ = 62.0      # degrees from the face toward each side
 BUTTON_Z = 11.5
@@ -68,8 +74,11 @@ def front_prism(pts2d, y0=-R - 10, depth=R + 10):
     )
 
 
-def annulus(r_in, r_out, z0=0, h=H):
-    return (cq.Workplane("XY", origin=(0, 0, z0)).circle(r_out).circle(r_in).extrude(h))
+def annulus(r_in, r_out, z0=0, h=H, cy=0.0):
+    return (cq.Workplane("XY", origin=(0, cy, z0)).circle(r_out).circle(r_in).extrude(h))
+
+
+NOSE = NOSE_ROOM / S   # nose room at reference size
 
 
 # ---------------- body ----------------
@@ -130,12 +139,20 @@ wedge = (
                     -(R + 10) * math.cos(math.radians(GRILLE_HALF_ANGLE))))
     .close().extrude(H)
 )
-grille = front_prism(grille_outline).intersect(annulus(R - 0.5, R + GRILLE_PROUD)).intersect(wedge)
+# The grille sits on a "muzzle": the same cylinder shifted forward by NOSE, so the lower face
+# juts out and leaves room for the nose inside.
+DEEP = dict(y0=-R - NOSE - 10, depth=R + NOSE + 10)
+muzzle_outline = [(-24, 0), (24, 0), (24, chevron_z(24)), (0, chevron_z(0)), (-24, chevron_z(24))]
+muzzle = front_prism(muzzle_outline, **DEEP).intersect(
+    cq.Workplane("XY", origin=(0, -NOSE, 0)).circle(R).extrude(H))
+wedge = wedge.translate((0, -NOSE, 0))
+grille = (front_prism(grille_outline, **DEEP)
+          .intersect(annulus(R - 0.5, R + GRILLE_PROUD, cy=-NOSE)).intersect(wedge))
 
 # chevron "brow" lip along the top of the grille
 brow_outline = [(-26, chevron_z(26) - 2.6), (0, chevron_z(0) - 2.6), (26, chevron_z(26) - 2.6),
                 (26, chevron_z(26)), (0, chevron_z(0)), (-26, chevron_z(26))]
-brow = front_prism(brow_outline).intersect(annulus(R - 0.5, R + 1.2))
+brow = front_prism(brow_outline, **DEEP).intersect(annulus(R - 0.5, R + 1.2, cy=-NOSE))
 
 step = 2 * GRILLE_HALF_ANGLE / GROOVE_COUNT
 for i in range(GROOVE_COUNT):
@@ -146,6 +163,7 @@ for i in range(GROOVE_COUNT):
         .rect(GROOVE_W, 2 * (GRILLE_PROUD + 0.5))
         .extrude(H)
         .rotate((0, 0, 0), (0, 0, 1), az)
+        .translate((0, -NOSE, 0))
     )
     grille = grille.cut(groove)
 
@@ -210,7 +228,7 @@ def button(az_deg):
 buttons = button(BUTTON_AZ).union(button(-BUTTON_AZ))
 buttons = buttons.cut(cq.Workplane("XY").circle(R - 0.01).extrude(H))
 
-silver = body.union(grille).union(brow).union(buttons)
+silver = body.union(muzzle).union(grille).union(brow).union(buttons)
 black = horns.union(visor)
 
 # ---------------- scale to real size, hollow out, cut eye holes ----------------
@@ -223,8 +241,26 @@ cavity = (
     .circle(R * S - WALL).extrude(FINAL_HEIGHT - WALL + 1)
     .faces(">Z").edges().fillet(TOP_FILLET * S - WALL)
 )
-silver = silver.cut(cavity).cut(eye_holes)
-black = black.cut(eye_holes)
+# hollow inside the muzzle too: this is the room for the nose
+w = WALL / S
+muzzle_inner_outline = [(-24 + w, -1), (24 - w, -1), (24 - w, chevron_z(24) - w),
+                        (0, chevron_z(0) - w), (-24 + w, chevron_z(24) - w)]
+muzzle_inner = front_prism(muzzle_inner_outline, **DEEP).intersect(
+    cq.Workplane("XY", origin=(0, -NOSE, -1)).circle(R - w).extrude(H))
+cavity = cavity.union(cq.Workplane("XY").add(muzzle_inner.val().scale(S)))
+
+# keep only the front half, and cut a strap slot near each back edge
+BIG = 1000.0
+front_half = cq.Workplane("XY").box(BIG, BIG, BIG).translate((0, CUT_Y - BIG / 2, 0))
+slot_y = CUT_Y - 15.0
+slots = None
+for sx in (1, -1):
+    xw = math.sqrt((R * S) ** 2 - slot_y ** 2) - WALL / 2
+    sl = cq.Workplane("XY").box(WALL * 3, STRAP_SLOT[0], STRAP_SLOT[1]).translate((sx * xw, slot_y, STRAP_Z))
+    slots = sl if slots is None else slots.union(sl)
+
+silver = silver.cut(cavity).cut(eye_holes).intersect(front_half).cut(slots)
+black = black.cut(eye_holes).intersect(front_half)
 
 os.makedirs(OUT, exist_ok=True)
 
@@ -247,9 +283,8 @@ PARTS = os.path.join(OUT, "print_parts_256mm")
 os.makedirs(PARTS, exist_ok=True)
 R_OUT = R * S
 R_IN = R_OUT - WALL
-BIG = 1000.0
 
-horns_s = cq.Workplane("XY").add(horns.val().scale(S))
+horns_s = cq.Workplane("XY").add(horns.val().scale(S)).intersect(front_half)
 visor_s = cq.Workplane("XY").add(visor.val().scale(S)).cut(eye_holes)
 
 
@@ -271,7 +306,7 @@ for side in (1, -1):
 collar = (
     cq.Workplane("XY", origin=(0, 0, CUT_Z - COLLAR_H)).circle(R_IN + 0.5).circle(R_IN - COLLAR_T).extrude(COLLAR_H)
     .union(cq.Workplane("XY", origin=(0, 0, CUT_Z)).circle(R_IN - FIT).circle(R_IN - COLLAR_T).extrude(COLLAR_H))
-)
+).intersect(front_half)
 bottom_silver = silver.intersect(zbox(-1, CUT_Z)).union(collar)
 bottom_black = visor_s.intersect(zbox(-1, CUT_Z))
 top_silver = silver.intersect(zbox(CUT_Z, BIG)).cut(holes)
@@ -307,17 +342,12 @@ os.makedirs(SMALL, exist_ok=True)
 R_MID = R_OUT - WALL / 2
 
 
-def dowels(z_list):
-    """Pin holes across the four vertical seams (planes x=0 and y=0), in the middle of the wall."""
+def dowels(points):
+    """Pin holes across the front seam (plane x=0); points are (y, z) inside the wall."""
     d = None
-    for z in z_list:
-        for sgn in (1, -1):
-            across_x0 = (cq.Workplane("YZ", origin=(-DOWEL_DEPTH, sgn * R_MID, z))
-                         .circle(DOWEL_R).extrude(2 * DOWEL_DEPTH))
-            across_y0 = (cq.Workplane("XZ", origin=(sgn * R_MID, DOWEL_DEPTH, z))
-                         .circle(DOWEL_R).extrude(2 * DOWEL_DEPTH))
-            for c in (across_x0, across_y0):
-                d = c if d is None else d.union(c)
+    for y, z in points:
+        c = cq.Workplane("YZ", origin=(-DOWEL_DEPTH, y, z)).circle(DOWEL_R).extrude(2 * DOWEL_DEPTH)
+        d = c if d is None else d.union(c)
     return d
 
 
@@ -326,9 +356,10 @@ def quadrant(qx, qy):
             .translate((qx * BIG / 2, qy * BIG / 2, 0)))
 
 
-QUADS = {"front_left": (-1, -1), "front_right": (1, -1), "back_left": (-1, 1), "back_right": (1, 1)}
-bottom_holes = dowels([30.0, 70.0])
-top_holes = dowels([CUT_Z + 30.0, CUT_Z + 90.0])
+QUADS = {"left": (-1, -1), "right": (1, -1)}
+muzzle_wall_mid = -(NOSE_ROOM + R_OUT - 3.0)  # front wall of the muzzle, behind the centre groove
+bottom_holes = dowels([(muzzle_wall_mid, 30.0), (muzzle_wall_mid, 70.0), (-R_MID, 125.0)])
+top_holes = dowels([(-R_MID, CUT_Z + 30.0), (-R_MID, CUT_Z + 90.0)])
 
 small = {}
 for qname, (qx, qy) in QUADS.items():
